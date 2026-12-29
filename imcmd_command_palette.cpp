@@ -179,7 +179,7 @@ struct Context
             Commands.end(),
             command,
             [](const Command& a, const Command& b) -> bool {
-                return a.Priority > b.Priority || (a.Priority == b.Priority && ImStricmp(a.Names[0].c_str(), b.Names[0].c_str()) > 0);
+                return a.Priority > b.Priority || (a.Priority == b.Priority && ImStricmp(a.Names[0].c_str(), b.Names[0].c_str()) < 0);
             });
         Commands.insert(location, std::move(command));
     }
