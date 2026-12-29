@@ -563,7 +563,7 @@ void SearchManager::RefreshSearchResults()
         best_result.MatchedNameIndex = 0;
 
         // Try matching against all names (primary name at index 0, aliases at 1+)
-        if (i < (int)gContext->Commands.size()) {
+        if (!m_Instance->Session.GetCurrentFrame()) {
             const auto& names = gContext->Commands[i].Names;
             for (int name_idx = 0; name_idx < (int)names.size(); ++name_idx) {
                 SearchResult name_result;
@@ -580,7 +580,7 @@ void SearchManager::RefreshSearchResults()
                 }
             }
         } else {
-            // For subcommand options, just match against the text directly
+            // The options of a prompt have no aliases, so we match their text directly
             SearchResult name_result;
             if (FuzzySearch(SearchText, text, name_result.Score, name_result.Matches, IM_ARRAYSIZE(name_result.Matches), name_result.MatchCount)) {
                 best_result = name_result;
