@@ -948,11 +948,20 @@ void CommandPalette(const char* name, const char* hint)
     int item_count = gi.Search.IsActive() ? gi.Search.GetItemCount() : gi.Session.GetItemCount();
 
     float remaining_height = ImGui::GetMainViewport()->Size.y - ImGui::GetCursorScreenPos().y;
-    float search_result_window_height = ImGui::GetTextLineHeightWithSpacing() * item_count + style.FramePadding.y;
+    float search_result_window_height = ImGui::GetTextLineHeightWithSpacing() * item_count + style.WindowPadding.y * 2.0f;
+    if (item_count > 0) {
+        search_result_window_height -= style.ItemSpacing.y;
+    }
 
     // Use the available width to prevent horizontal overflow
     // The child window should fit within the parent window's content region
-    ImGui::BeginChild("SearchResults", ImVec2(available_width, ImMin(search_result_window_height, remaining_height - 100.f)), ImGuiChildFlags_FrameStyle, ImGuiWindowFlags_NoSavedSettings);
+    // We style it like the popup window of a menu, so that the items look like menu items
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, style.Colors[ImGuiCol_PopupBg]);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, style.PopupRounding);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, style.PopupBorderSize);
+    ImGui::BeginChild("SearchResults", ImVec2(available_width, ImMin(search_result_window_height, remaining_height - 100.f)), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoSavedSettings);
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor();
 
     auto font_regular = gg.TextStyleFonts[ImCmdTextType_Regular];
     if (!font_regular) {
@@ -1028,9 +1037,24 @@ void CommandPalette(const char* name, const char* hint)
 
         auto pos = window->DC.CursorPos;
 
-        if (ImGui::Selectable("", gi.CurrentSelectedItem == i, selectable_flags, ImVec2(min_w, text_size.y)))
+        // Only the selected item is highlighted, as in a menu. It follows the mouse while the mouse moves, and the
+        // arrow keys otherwise.
+        bool is_selected = gi.CurrentSelectedItem == i;
+        ImGui::PushStyleVar(ImGuiStyleVar_SelectableRounding, style.MenuItemRounding);
+        if (!is_selected) {
+            ImGui::PushStyleColor(ImGuiCol_HeaderHovered, IM_COL32_BLACK_TRANS);
+        }
+        bool pressed = ImGui::Selectable("", false, selectable_flags | (is_selected ? ImGuiSelectableFlags_Highlight : 0), ImVec2(min_w, text_size.y));
+        if (!is_selected) {
+            ImGui::PopStyleColor();
+        }
+        ImGui::PopStyleVar();
+        if (pressed)
         {
             select_focused_item = true;
+        }
+        if (pressed || (ImGui::IsItemHovered() && (g.IO.MouseDelta.x != 0.0f || g.IO.MouseDelta.y != 0.0f)))
+        {
             gi.CurrentSelectedItem = i;
         }
 
