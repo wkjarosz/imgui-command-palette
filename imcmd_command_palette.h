@@ -100,10 +100,12 @@ void SetNextCommandPaletteSearch(const char* text);
 void SetNextCommandPaletteSearchBoxFocused();
 // Must call EndCommandPalette() if CommandPalette() was called
 void CommandPalette(const char* name, const char* hint = nullptr);
-// The following 4 functions can only be called between CommandPalette() and EndCommandPalette()
+// The following functions, up to Submit(), can only be called between CommandPalette() and EndCommandPalette()
 void SelectFocusedItem();
 void FocusPreviousItem();
 void FocusNextItem();
+bool CanGoBack(); //< Whether a command is prompting, so that GoBack() has a step to return to
+void GoBack(); //< Leaves the current prompt and restores the search text and selected item of the step before it
 void Submit(); //< Submits the current input (text/widget) or selects the focused item (discrete choice)
 // Must call EndCommandPalette() if CommandPalette() was called
 void EndCommandPalette();

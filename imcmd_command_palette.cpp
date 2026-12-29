@@ -56,6 +56,10 @@ struct StackFrame
     // For widget
     std::function<bool()> WidgetCallback;
     std::string WidgetHelpText;
+
+    // The state of the step that opened this one, for GoBack()
+    std::string PreviousSearchText;
+    int PreviousSelectedItem = 0;
 };
 
 class ExecutionManager
@@ -81,8 +85,12 @@ public:
     void PushPrompt(const PromptConfig& config);
     void SubmitTextInput(const std::string& input);
     void SubmitWidget();
+    void GoBack();
     ImCmdInputType GetCurrentInputType() const;
     const StackFrame* GetCurrentFrame() const;
+
+private:
+    StackFrame& PushFrame();
 };
 
 struct SearchResult
@@ -252,6 +260,7 @@ struct Instance
         bool RefreshSearch = false;
         bool ClearSearch = false;
         bool FocusInput = false;
+        bool ReloadSearchBox = false;
     } PendingActions;
 
     Instance()
@@ -373,10 +382,39 @@ void ExecutionManager::SelectItem(int idx)
     }
 }
 
-void ExecutionManager::PushOptions(std::vector<std::string> options)
+StackFrame& ExecutionManager::PushFrame()
 {
     m_CallStack.push_back({});
     auto& frame = m_CallStack.back();
+    frame.PreviousSearchText = m_Instance->Search.SearchText;
+    frame.PreviousSelectedItem = m_Instance->CurrentSelectedItem;
+    return frame;
+}
+
+void ExecutionManager::GoBack()
+{
+    if (m_CallStack.empty()) return;
+
+    const StackFrame left = std::move(m_CallStack.back());
+    m_CallStack.pop_back();
+    if (m_CallStack.empty()) {
+        m_ExecutingCommand = nullptr;
+        --gContext->CommandStorageLocks;
+    }
+
+    // This replaces a pending ClearSearch, which was meant for the step we just left
+    m_Instance->PendingActions = {};
+    m_Instance->PendingActions.FocusInput = true;
+    m_Instance->PendingActions.ReloadSearchBox = true;
+    m_Instance->Search.SetSearchText(left.PreviousSearchText.c_str());
+    m_Instance->CurrentSelectedItem = left.PreviousSelectedItem;
+    m_Instance->NextFrameScrollTo = 0.5f;
+    SetNextCommandPaletteSearchBoxFocused();
+}
+
+void ExecutionManager::PushOptions(std::vector<std::string> options)
+{
+    auto& frame = PushFrame();
 
     frame.InputType = ImCmdInputType_Discrete;
     frame.Options = std::move(options);
@@ -386,8 +424,7 @@ void ExecutionManager::PushOptions(std::vector<std::string> options)
 
 void ExecutionManager::PushPrompt(const PromptConfig& config)
 {
-    m_CallStack.push_back({});
-    auto& frame = m_CallStack.back();
+    auto& frame = PushFrame();
 
     frame.InputType = config.Type;
 
@@ -782,6 +819,7 @@ void CommandPalette(const char* name, const char* hint)
 
     // Save the FocusInput flag before clearing PendingActions
     bool should_focus_input = gi.PendingActions.FocusInput;
+    bool should_reload_search_box = gi.PendingActions.ReloadSearchBox;
 
     gi.PendingActions = {};
     // END procesisng PendingActions
@@ -804,6 +842,12 @@ void CommandPalette(const char* name, const char* hint)
         // Original discrete search behavior
         if (should_focus) {
             ImGui::SetKeyboardFocusHere(0);
+        }
+        // While the search box is active, ImGui edits its own copy of the text
+        if (should_reload_search_box) {
+            if (auto state = ImGui::GetInputTextState(ImGui::GetID("##SearchBox"))) {
+                state->ReloadUserBufAndMoveToEnd();
+            }
         }
         if (ImGui::InputTextWithHint("##SearchBox", hint, gi.Search.SearchText, IM_ARRAYSIZE(gi.Search.SearchText))) {
             // Search string updated, update search results
@@ -1195,6 +1239,20 @@ void FocusNextItem()
     int item_count = gi.Search.IsActive() ? gi.Search.GetItemCount() : gi.Session.GetItemCount();
     gi.CurrentSelectedItem = ImMin(gi.CurrentSelectedItem + 1, item_count - 1);
     gi.NextFrameScrollTo = 0.f;
+}
+
+bool CanGoBack()
+{
+    IM_ASSERT(gContext != nullptr);
+    IM_ASSERT(gContext->CurrentCommandPalette != nullptr);
+    return gContext->CurrentCommandPalette->Session.GetCurrentFrame() != nullptr;
+}
+
+void GoBack()
+{
+    IM_ASSERT(gContext != nullptr);
+    IM_ASSERT(gContext->CurrentCommandPalette != nullptr);
+    gContext->CurrentCommandPalette->Session.GoBack();
 }
 
 void Submit()
