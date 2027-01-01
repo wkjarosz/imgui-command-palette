@@ -178,6 +178,7 @@ struct Context
     {
         const char* NewSearchText = nullptr;
         bool FocusSearchBox = false;
+        float Bottom = FLT_MAX;
     } NextCommandPaletteActions;
 
     void RegisterCommand(Command command)
@@ -254,6 +255,7 @@ struct Instance
     float NextFrameScrollTo = -1.f;
 
     int CurrentSelectedItem = 0;
+    int FramesWithoutActiveItem = 0; //< While the search box is inactive, see KeepSearchBoxActive()
 
     struct
     {
@@ -772,6 +774,41 @@ void SetNextCommandPaletteSearchBoxFocused()
     gContext->NextCommandPaletteActions.FocusSearchBox = true;
 }
 
+void SetNextCommandPaletteBottom(float y)
+{
+    IM_ASSERT(gContext != nullptr);
+    gContext->NextCommandPaletteActions.Bottom = y;
+}
+
+// A press on an item, or a finger that scrolls the list, deactivates the search box. We activate it again once nothing else
+// is active, and keep requesting text input meanwhile, since a phone would otherwise hide its keyboard, which only a tap on
+// the text can open again. Call after the list, whose items take the focus when pressed.
+static void KeepSearchBoxActive(Instance& gi, ImGuiID search_box_id, ImVec2 search_box_pos)
+{
+    auto& g = *ImGui::GetCurrentContext();
+    if (g.ActiveId == search_box_id || !ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) {
+        gi.FramesWithoutActiveItem = 0;
+        return;
+    }
+
+    // With a phone's keyboard open, a touch layer scrolls the focused window to keep the text in view. That would move the
+    // list under the finger, so we focus the palette's window instead.
+    ImGui::SetWindowFocus();
+    g.PlatformImeData.WantTextInput = true;
+    g.PlatformImeData.InputPos = search_box_pos;
+    g.PlatformImeData.InputLineHeight = g.FontSize;
+
+    // A touch layer may deliver a tap's press a few frames after the finger lifts, so we wait for it
+    constexpr int FRAMES_TO_WAIT = 4;
+    bool idle = g.ActiveId == 0 && !g.IO.MouseDown[0];
+    gi.FramesWithoutActiveItem = idle ? gi.FramesWithoutActiveItem + 1 : 0;
+    if (gi.FramesWithoutActiveItem > FRAMES_TO_WAIT) {
+        // as ActivateItemByID(), but without selecting the text
+        g.NavNextActivateId = search_box_id;
+        g.NavNextActivateFlags = ImGuiActivateFlags_PreferInput | ImGuiActivateFlags_TryToPreserveState;
+    }
+}
+
 void CommandPalette(const char* name, const char* hint)
 {
     IM_ASSERT(gContext != nullptr);
@@ -833,8 +870,14 @@ void CommandPalette(const char* name, const char* hint)
         gg.NextCommandPaletteActions.FocusSearchBox = false;
     }
 
+    const float bottom = ImMin(gg.NextCommandPaletteActions.Bottom, ImGui::GetMainViewport()->Size.y - 100.f + style.WindowPadding.y);
+    gg.NextCommandPaletteActions.Bottom = FLT_MAX;
+
     float available_width = ImGui::GetContentRegionAvail().x;
     ImGui::SetNextItemWidth(available_width);
+
+    ImGuiID search_box_id = 0;
+    ImVec2 search_box_pos;
 
     // Render appropriate input control based on input type
     if (input_type == ImCmdInputType_Discrete)
@@ -853,6 +896,8 @@ void CommandPalette(const char* name, const char* hint)
             // Search string updated, update search results
             gi.Search.RefreshSearchResults();
         }
+        search_box_id = ImGui::GetItemID();
+        search_box_pos = ImGui::GetItemRectMin();
     } else if (input_type == ImCmdInputType_Text || input_type == ImCmdInputType_Int || input_type == ImCmdInputType_Float)
     {
         // Text/numeric input field
@@ -947,7 +992,8 @@ void CommandPalette(const char* name, const char* hint)
 
     int item_count = gi.Search.IsActive() ? gi.Search.GetItemCount() : gi.Session.GetItemCount();
 
-    float remaining_height = ImGui::GetMainViewport()->Size.y - ImGui::GetCursorScreenPos().y;
+    // at least a few items, however small the space is
+    float remaining_height = ImMax(bottom - style.WindowPadding.y - ImGui::GetCursorScreenPos().y, ImGui::GetTextLineHeightWithSpacing() * 3.0f);
     float search_result_window_height = ImGui::GetTextLineHeightWithSpacing() * item_count + style.WindowPadding.y * 2.0f;
     if (item_count > 0) {
         search_result_window_height -= style.ItemSpacing.y;
@@ -959,7 +1005,7 @@ void CommandPalette(const char* name, const char* hint)
     ImGui::PushStyleColor(ImGuiCol_ChildBg, style.Colors[ImGuiCol_PopupBg]);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, style.PopupRounding);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, style.PopupBorderSize);
-    ImGui::BeginChild("SearchResults", ImVec2(available_width, ImMin(search_result_window_height, remaining_height - 100.f)), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoSavedSettings);
+    ImGui::BeginChild("SearchResults", ImVec2(available_width, ImMin(search_result_window_height, remaining_height)), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoSavedSettings);
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor();
 
@@ -1009,7 +1055,8 @@ void CommandPalette(const char* name, const char* hint)
 
     // Flag used to delay item selection until after the loop ends
     bool select_focused_item = false;
-    const ImGuiSelectableFlags selectable_flags = ImGuiSelectableFlags_SelectOnRelease | ImGuiSelectableFlags_NoSetKeyOwner | ImGuiSelectableFlags_SetNavIdOnHover | ImGuiSelectableFlags_SpanAvailWidth;
+    // An item needs both the press and the release, unlike a menu item: a finger that scrolls the list lifts over an item
+    const ImGuiSelectableFlags selectable_flags = ImGuiSelectableFlags_NoSetKeyOwner | ImGuiSelectableFlags_SetNavIdOnHover | ImGuiSelectableFlags_SpanAvailWidth;
     for (int i = 0; i < item_count; ++i) {
         // Implement a custom button-like control
 
@@ -1033,7 +1080,10 @@ void CommandPalette(const char* name, const char* hint)
         float shortcut_w = (shortcut && shortcut[0]) ? ImGui::CalcTextSize(shortcut, NULL).x : 0.0f;
         float checkmark_w = IM_TRUNC(g.FontSize * 1.20f);
         float min_w = offsets->DeclColumns(icon_w, text_size.x, shortcut_w, checkmark_w); // Feedback for next frame
-        float stretch_w = ImMax(0.0f, ImGui::GetContentRegionAvail().x - min_w);
+        // Negative in a list too narrow for all the columns: the shortcuts then move left over the end of the label column,
+        // so that the marks stay in view
+        float avail_w = ImGui::GetContentRegionAvail().x;
+        float stretch_w = avail_w - min_w;
 
         auto pos = window->DC.CursorPos;
 
@@ -1044,7 +1094,7 @@ void CommandPalette(const char* name, const char* hint)
         if (!is_selected) {
             ImGui::PushStyleColor(ImGuiCol_HeaderHovered, IM_COL32_BLACK_TRANS);
         }
-        bool pressed = ImGui::Selectable("", false, selectable_flags | (is_selected ? ImGuiSelectableFlags_Highlight : 0), ImVec2(min_w, text_size.y));
+        bool pressed = ImGui::Selectable("", false, selectable_flags | (is_selected ? ImGuiSelectableFlags_Highlight : 0), ImVec2(ImMin(min_w, avail_w), text_size.y));
         if (!is_selected) {
             ImGui::PopStyleColor();
         }
@@ -1074,12 +1124,22 @@ void CommandPalette(const char* name, const char* hint)
             draw_list->AddText(pos + ImVec2(offsets->OffsetShortcut + stretch_w, 0.0f), ImGui::GetColorU32(ImGuiCol_Text), shortcut);
             ImGui::PopStyleColor();
         }
-        if (gi.Search.IsActive() ? gi.Search.HasSubsequent(i) : gi.Session.HasSubsequent(i))
+        bool has_subsequent = gi.Search.IsActive() ? gi.Search.HasSubsequent(i) : gi.Session.HasSubsequent(i);
+        bool is_checked = gi.Search.IsActive() ? gi.Search.IsChecked(i) : gi.Session.IsChecked(i);
+        if (has_subsequent)
             ImGui::RenderArrow(window->DrawList, pos + ImVec2(offsets->OffsetMark + stretch_w + g.FontSize * 0.30f, 0.0f), ImGui::GetColorU32(ImGuiCol_Text), ImGuiDir_Right);
-        else if (gi.Search.IsActive() ? gi.Search.IsChecked(i) : gi.Session.IsChecked(i))
+        else if (is_checked)
             ImGui::RenderCheckMark(window->DrawList, pos + ImVec2(offsets->OffsetMark + stretch_w + g.FontSize * 0.40f, g.FontSize * 0.134f * 0.5f), ImGui::GetColorU32(ImGuiCol_Text), g.FontSize * 0.866f);
 
         auto text_pos = pos + ImVec2(offsets->OffsetLabel, 0.0f);
+
+        // A long label ends where the row's shortcut or mark begins
+        float label_end = avail_w;
+        if (shortcut_w > 0.0f)
+            label_end = offsets->OffsetShortcut + stretch_w - style.ItemInnerSpacing.x;
+        else if (has_subsequent || is_checked)
+            label_end = offsets->OffsetMark + stretch_w;
+        draw_list->PushClipRect(pos, pos + ImVec2(label_end, text_size.y + style.ItemSpacing.y), true);
 
         // Now draw the text/name
         if (gi.Search.IsActive()) {
@@ -1212,11 +1272,14 @@ void CommandPalette(const char* name, const char* hint)
 
             draw_list->AddText(text_pos, text_color_regular, text);
         }
+        draw_list->PopClipRect();
 
         ImGui::PopID();
     }
 
     ImGui::EndChild();
+
+    KeepSearchBoxActive(gi, search_box_id, search_box_pos);
 
     if (select_focused_item) {
         SelectFocusedItem();

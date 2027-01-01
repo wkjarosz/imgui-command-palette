@@ -98,6 +98,7 @@ void ClearStyleColor(ImCmdTextType type); //< Clear the style color for the give
 // Command palette widget
 void SetNextCommandPaletteSearch(const char* text);
 void SetNextCommandPaletteSearchBoxFocused();
+void SetNextCommandPaletteBottom(float y); //< End the palette's window above y, by default near the bottom of the main viewport
 // Must call EndCommandPalette() if CommandPalette() was called
 void CommandPalette(const char* name, const char* hint = nullptr);
 // The following functions, up to Submit(), can only be called between CommandPalette() and EndCommandPalette()
