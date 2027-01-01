@@ -178,7 +178,6 @@ struct Context
     {
         const char* NewSearchText = nullptr;
         bool FocusSearchBox = false;
-        float Bottom = FLT_MAX;
     } NextCommandPaletteActions;
 
     void RegisterCommand(Command command)
@@ -774,12 +773,6 @@ void SetNextCommandPaletteSearchBoxFocused()
     gContext->NextCommandPaletteActions.FocusSearchBox = true;
 }
 
-void SetNextCommandPaletteBottom(float y)
-{
-    IM_ASSERT(gContext != nullptr);
-    gContext->NextCommandPaletteActions.Bottom = y;
-}
-
 // A press on an item, or a finger that scrolls the list, deactivates the search box. We activate it again once nothing else
 // is active, and keep requesting text input meanwhile, since a phone would otherwise hide its keyboard, which only a tap on
 // the text can open again. Call after the list, whose items take the focus when pressed.
@@ -869,9 +862,6 @@ void CommandPalette(const char* name, const char* hint)
     if (should_focus) {
         gg.NextCommandPaletteActions.FocusSearchBox = false;
     }
-
-    const float bottom = ImMin(gg.NextCommandPaletteActions.Bottom, ImGui::GetMainViewport()->Size.y - 100.f + style.WindowPadding.y);
-    gg.NextCommandPaletteActions.Bottom = FLT_MAX;
 
     float available_width = ImGui::GetContentRegionAvail().x;
     ImGui::SetNextItemWidth(available_width);
@@ -993,21 +983,20 @@ void CommandPalette(const char* name, const char* hint)
     int item_count = gi.Search.IsActive() ? gi.Search.GetItemCount() : gi.Session.GetItemCount();
 
     // at least a few items, however small the space is
-    float remaining_height = ImMax(bottom - style.WindowPadding.y - ImGui::GetCursorScreenPos().y, ImGui::GetTextLineHeightWithSpacing() * 3.0f);
+    float remaining_height = ImMax(ImGui::GetContentRegionAvail().y, ImGui::GetTextLineHeightWithSpacing() * 3.0f);
     float search_result_window_height = ImGui::GetTextLineHeightWithSpacing() * item_count + style.WindowPadding.y * 2.0f;
     if (item_count > 0) {
         search_result_window_height -= style.ItemSpacing.y;
     }
 
+    // The list fills the window. We report the height of the whole list to ImGui, so that a window that fits its contents
+    // grows to that height, up to its size constraints.
+    auto& dc = ImGui::GetCurrentWindow()->DC;
+    dc.IdealMaxPos.y = ImMax(dc.IdealMaxPos.y, dc.CursorPos.y + search_result_window_height);
+
     // Use the available width to prevent horizontal overflow
     // The child window should fit within the parent window's content region
-    // We style it like the popup window of a menu, so that the items look like menu items
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, style.Colors[ImGuiCol_PopupBg]);
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, style.PopupRounding);
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, style.PopupBorderSize);
     ImGui::BeginChild("SearchResults", ImVec2(available_width, ImMin(search_result_window_height, remaining_height)), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoSavedSettings);
-    ImGui::PopStyleVar(2);
-    ImGui::PopStyleColor();
 
     auto font_regular = gg.TextStyleFonts[ImCmdTextType_Regular];
     if (!font_regular) {
@@ -1057,6 +1046,18 @@ void CommandPalette(const char* name, const char* hint)
     bool select_focused_item = false;
     // An item needs both the press and the release, unlike a menu item: a finger that scrolls the list lifts over an item
     const ImGuiSelectableFlags selectable_flags = ImGuiSelectableFlags_NoSetKeyOwner | ImGuiSelectableFlags_SetNavIdOnHover | ImGuiSelectableFlags_SpanAvailWidth;
+
+    // The selected item follows the mouse while the mouse moves, and the arrow keys otherwise. We find the item under the
+    // mouse before we draw the items, so that the highlight moves in the same frame.
+    if ((g.IO.MouseDelta.x != 0.0f || g.IO.MouseDelta.y != 0.0f) && ImGui::IsWindowHovered() && window->InnerClipRect.Contains(g.IO.MousePos)) {
+        // Selectable() extends each item upward by half of the item spacing
+        float top = window->DC.CursorPos.y - IM_TRUNC(style.ItemSpacing.y * 0.5f);
+        int hovered_item = (int)ImFloor((g.IO.MousePos.y - top) / IM_TRUNC(g.FontSize + style.ItemSpacing.y));
+        if (hovered_item >= 0 && hovered_item < item_count) {
+            gi.CurrentSelectedItem = hovered_item;
+        }
+    }
+
     for (int i = 0; i < item_count; ++i) {
         // Implement a custom button-like control
 
@@ -1087,10 +1088,8 @@ void CommandPalette(const char* name, const char* hint)
 
         auto pos = window->DC.CursorPos;
 
-        // Only the selected item is highlighted, as in a menu. It follows the mouse while the mouse moves, and the
-        // arrow keys otherwise.
+        // Only the selected item is highlighted, as in a menu
         bool is_selected = gi.CurrentSelectedItem == i;
-        ImGui::PushStyleVar(ImGuiStyleVar_SelectableRounding, style.MenuItemRounding);
         if (!is_selected) {
             ImGui::PushStyleColor(ImGuiCol_HeaderHovered, IM_COL32_BLACK_TRANS);
         }
@@ -1098,13 +1097,9 @@ void CommandPalette(const char* name, const char* hint)
         if (!is_selected) {
             ImGui::PopStyleColor();
         }
-        ImGui::PopStyleVar();
         if (pressed)
         {
             select_focused_item = true;
-        }
-        if (pressed || (ImGui::IsItemHovered() && (g.IO.MouseDelta.x != 0.0f || g.IO.MouseDelta.y != 0.0f)))
-        {
             gi.CurrentSelectedItem = i;
         }
 
@@ -1454,6 +1449,7 @@ void CommandPaletteWindow(const char* name, bool* p_open)
 
     SetNextWindowAffixedTop();
     ImGui::SetNextWindowSize(ImVec2(viewport.x * 0.3f, 0.0f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(FLT_MAX, ImMax(viewport.y - 100.0f, 0.0f)));
     ImGui::Begin(name, nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoTitleBar);
 
     if (ImGui::IsWindowAppearing()) {
